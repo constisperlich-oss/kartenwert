@@ -1,0 +1,12 @@
+{
+  "name": "kartenwert",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "iPad-Web-App: Sammelkarten scannen, Preise bestimmen, Sammlung und Preistafel",
+  "scripts": {
+    "test": "node --test tests/unit.test.mjs",
+    "e2e": "node tests/e2e.mjs",
+    "serve": "node tests/serve.mjs"
+  }
+}
