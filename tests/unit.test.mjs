@@ -152,3 +152,16 @@ test('Hauptquelle hat Vorrang, falsche Zweitquelle senkt Verlässlichkeit', () =
   assert.ok(e.value < 0.2, 'Wert ' + e.value);
   assert.ok(e.notes.some((n) => /weichen stark ab/.test(n)));
 });
+
+test('Kamera-Lesefehler: Seltenheitssymbol, fehlender Schrägstrich, ex-Logo, Vorentwicklung', () => {
+  assert.deepEqual(parseOcr('Rückzug %* 1/1140 u”').numbers.map((n) => [n.num, n.total]), [['1', '114']]);
+  assert.deepEqual(parseOcr('& F 123172').numbers.map((n) => [n.num, n.total]), [['123', '172']]);
+  assert.equal(parseOcr('©2023 Pokemon').numbers.length, 0);
+  const ex = parseOcr('gas Eisenblatt@X 20.8', 'gas Eisenblatt@X 20.8');
+  assert.equal(ex.names[0].name, 'Eisenblatt');
+  assert.equal(ex.suffix, 'ex');
+  const base = 'other 5 Evolves from Charmeleon Put Charizard on the Stage | card\n| 5 CoN Charizard 120 HP';
+  assert.deepEqual(parseOcr(base, base).names.map((n) => n.name), ['Charizard']);
+  const de = 'Phase 2 Entwickelt sich aus Glutexo\nGlurak KP 180';
+  assert.equal(parseOcr(de, de).names[0].name, 'Glurak');
+});

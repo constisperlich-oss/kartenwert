@@ -91,6 +91,7 @@ export function prepRegion(src, sx, sy, sw, sh, { targetW = 1600, invert = false
   return c;
 }
 
+
 /** Bild/Video auf Canvas mit maximaler Kantenlänge */
 export function toCanvas(src, maxSide = 2400) {
   const w = src.videoWidth || src.naturalWidth || src.width;
@@ -103,22 +104,45 @@ export function toCanvas(src, maxSide = 2400) {
   return c;
 }
 
+/** OCR auf einem Hilfs-Canvas und danach dessen Speicher freigeben (iOS begrenzt Canvas-Speicher) */
+async function ocrOnce(c, psm) {
+  try {
+    return await ocr(c, psm);
+  } finally {
+    c.width = c.height = 0;
+  }
+}
+
 /**
  * Liest die typischen Bereiche einer Karte aus (Karte füllt das Canvas, Hochformat 63:88).
+ * Mehrere Leseversuche mit verschiedenen Ausschnitten/Modi, bis Name bzw. Nummer gefunden sind
+ * (die winzige Kartennummer liest jede Variante bei anderen Karten zuverlässig).
+ * hasName/hasNumber: Prüffunktionen auf dem gelesenen Text. quick: nur je ein Versuch (Auto-Scan).
  * Gibt {nameText, bottomText, fullText?} zurück.
  */
-export async function readCard(card, { full = false, onStep } = {}) {
+export async function readCard(card, { full = false, quick = false, onStep, hasName = () => true, hasNumber = () => true } = {}) {
   const W = card.width, Hh = card.height;
+  const R = (x0, y0, x1, y1, targetW) => prepRegion(card, W * x0, Hh * y0, W * (x1 - x0), Hh * (y1 - y0), { targetW });
   onStep?.('Name wird gelesen …');
-  const nameC = prepRegion(card, W * 0.03, Hh * 0.015, W * 0.94, Hh * 0.115, { targetW: 1500 });
-  const nameText = await ocr(nameC, '6');
-  onStep?.('Kartennummer wird gelesen …');
-  const botC = prepRegion(card, 0, Hh * 0.86, W, Hh * 0.14, { targetW: 2000 });
-  let bottomText = await ocr(botC, '11');
+  let nameText = await ocrOnce(R(0, 0, 1, 0.16, 1500), '11');
+  if (!quick && !hasName(nameText)) nameText += '\n' + (await ocrOnce(R(0, 0.01, 0.75, 0.15, 1500), '6'));
+  // Nummer: unten links (seit 2020) oder unten rechts (ältere Karten)
+  const tries = [
+    async () => ocrOnce(R(0, 0.86, 1, 1, 2000), '11'),
+    async () => (await ocrOnce(R(0, 0.88, 0.6, 1, 1600), '6')) + '\n' + (await ocrOnce(R(0.4, 0.88, 1, 1, 1600), '6')),
+    async () => (await ocrOnce(R(0, 0.88, 0.6, 1, 1600), '11')) + '\n' + (await ocrOnce(R(0.4, 0.88, 1, 1, 1600), '11')),
+    async () => (await ocrOnce(R(0, 0.87, 0.6, 1, 2400), '11')) + '\n' + (await ocrOnce(R(0.4, 0.87, 1, 1, 2400), '11')),
+  ];
+  let bottomText = '';
+  for (let i = 0; i < (quick ? 1 : tries.length); i++) {
+    onStep?.(i ? `Kartennummer wird gelesen (Versuch ${i + 1}/${tries.length}) …` : 'Kartennummer wird gelesen …');
+    bottomText += (bottomText ? '\n' : '') + (await tries[i]());
+    if (hasNumber(bottomText)) break;
+  }
   let fullText = '';
   if (full) {
     onStep?.('Ganze Karte wird gelesen …');
-    fullText = await ocr(prepRegion(card, 0, 0, W, Hh, { targetW: 1400 }), '11');
+    fullText = await ocrOnce(R(0, 0, 1, 1, 1400), '11');
   }
   return { nameText, bottomText, fullText };
 }

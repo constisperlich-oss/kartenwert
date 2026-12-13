@@ -56,8 +56,9 @@ export function parseOcr(text, nameText = null) {
     if (/^\d+$/.test(a) && /^\d+$/.test(b)) pushNum(p1 + a, p2 + b, 0.95, m[0]);
   }
   // 2) Normal: 025/165, 4/102, auch mit OCR-Verwechslungen
-  for (const m of t.matchAll(/(?:^|[^A-Za-z0-9])([0-9OoQDIlSBZ]{1,3})\s{0,2}[/\\|]\s{0,2}([0-9OoQDIlSBZ]{2,3})(?![0-9])/g)) {
-    const a = fixDigits(m[1]), b = fixDigits(m[2]);
+  for (const m of t.matchAll(/(?:^|[^A-Za-z0-9])([0-9OoQDIlSBZ]{1,3})\s{0,2}[/\\|]\s{0,2}([0-9OoQDIlSBZ]{2,4})(?![0-9])/g)) {
+    // 4 Stellen: Seltenheitssymbol (●, ◆, ★) als Ziffer gelesen → "1/1140" = 1/114
+    const a = fixDigits(m[1]), b = fixDigits(m[2]).slice(0, 3);
     if (!/^\d+$/.test(a) || !/^\d+$/.test(b)) continue;
     const na = +a, nb = +b;
     if (nb < 5 || nb > 400 || na < 1 || na > nb + 150) continue;
@@ -72,6 +73,14 @@ export function parseOcr(text, nameText = null) {
     for (const m of t.matchAll(/(?:^|[^0-9])(\d{3})[1lI|](\d{3})(?![0-9])/g)) {
       const na = +m[1], nb = +m[2];
       if (nb >= 10 && nb <= 400 && na >= 1 && na <= nb + 150) pushNum(m[1], m[2], 0.5, m[0]);
+    }
+  }
+
+  // 4) Schrägstrich ganz verschluckt: "123172" → 123/172 (nur moderne 3+3-Ziffern, geringe Sicherheit)
+  if (!numbers.length) {
+    for (const m of t.matchAll(/(?:^|[^0-9])(\d{3})(\d{3})(?![0-9])/g)) {
+      const na = +m[1], nb = +m[2];
+      if (nb >= 60 && nb <= 300 && na >= 1 && na <= nb + 150 && !/^(19|20)\d\d/.test(m[1] + m[2])) pushNum(m[1], m[2], 0.4, m[0]);
     }
   }
 
@@ -105,7 +114,11 @@ export function parseOcr(text, nameText = null) {
   const year = years.length ? Math.max(...years) : null;
 
   // Namen bevorzugt aus dem Namensbereich; Set-Kürzel ("MEW DE") und reine Großbuchstaben-Kürzel ignorieren
-  const clean = (x) => String(x || '').replace(new RegExp(`\\b[A-Z][A-Z0-9]{2}\\s?(${LANG_CODES})\\b`, 'g'), ' ').replace(/\b[A-Z]{2,4}\b/g, ' ');
+  const clean = (x) =>
+    String(x || '')
+      .replace(/\b(?:entwickelt\s+sich\s+aus|evolves\s+from|[ée]volution\s+de|put|lege)\s+[A-Za-zÀ-ÿß'\-]+/gi, ' ')
+      .replace(new RegExp(`\\b[A-Z][A-Z0-9]{2}\\s?(${LANG_CODES})\\b`, 'g'), ' ')
+      .replace(/\b[A-Z]{2,4}\b/g, ' ');
   let names = nameText ? findNames(clean(nameText)) : [];
   if (!names.length) names = findNames(clean(t));
   // Wörter für die Namenssuche bei Trainer-/Energiekarten
@@ -117,7 +130,9 @@ export function parseOcr(text, nameText = null) {
   // Einzeln stehende Nummer unten (z. B. Wizards-Promos mit Nummer im Stern)
   const tail = t.split('\n').filter((x) => x.trim()).slice(-2).join(' ');
   const lone = numbers.length || promos.length ? [] : [...tail.matchAll(/(?:^|\s)(\d{1,3})(?=\s|$)/g)].map((m) => String(parseInt(m[1], 10))).filter((n) => +n > 0);
-  const suffix = (nameText ?? t).match(/(?:^|[\s\-])(VMAX|VSTAR|V-UNION|GX|EX|ex|V|BREAK|LV\.?\s?X)(?=$|[\s\d])/m)?.[1]?.toLowerCase().replace(/[\s.]/g, '') || null;
+  const nt = nameText ?? t;
+  let suffix = nt.match(/(?:^|[\s\-])(VMAX|VSTAR|V-UNION|GX|EX|ex|V|BREAK|LV\.?\s?X)(?=$|[\s\d])/m)?.[1]?.toLowerCase().replace(/[\s.]/g, '') || null;
+  if (!suffix && /[A-Za-zäöüß][(\s]?[@€©®][XYZxyz×K]/.test(nt)) suffix = 'ex';
   return { numbers, promos, setCode, cardLang, hp, year, names, nameWords, lone, suffix };
 }
 
@@ -196,6 +211,8 @@ export async function findCandidates(info, texts, lang, api, { onStatus } = {}) 
     let score = base + ns * 35;
     const reasons = [...why];
     if (ns >= 0.8) reasons.push('Name');
+    // Ein sicher gelesener Pokémon-Name passt gar nicht → Nummer vermutlich falsch gelesen
+    else if (speciesNames.length && info.names[0]?.sim >= 0.9 && ns < 0.45) score -= 10;
     const abbr = String(set?.abbr || '').toUpperCase().split(':')[0];
     if (info.setCode && abbr && abbr === info.setCode) {
       score += 12;

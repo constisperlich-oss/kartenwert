@@ -56,6 +56,10 @@
         <div class="scan-results">
           <h2>Treffer</h2>
           <div id="ocrInfo" class="ocr-info"></div>
+          <details id="ocrDebug" class="ocr-debug" hidden>
+            <summary>Was hat die Kamera gelesen?</summary>
+            <div><canvas id="ocrCrop" width="1" height="1"></canvas><pre id="ocrRaw"></pre></div>
+          </details>
           <div id="scanResults" class="cand-list"><p class="empty">Noch nichts gescannt. Tipp: Bei Spiegelungen die Karte leicht kippen.</p></div>
         </div>
       </div>

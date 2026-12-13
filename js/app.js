@@ -2,9 +2,9 @@
 import * as store from './store.js';
 import * as api from './api.js';
 import { estimate, VARIANTS, CONDITIONS, availableVariants, defaultVariant } from './pricing.js';
-import { esc, eur, usd, pct, fmtDate, today, debounce, normNum, daysSince } from './util.js';
-import { parseOcr, loadNames, findCandidates, findNames, verdict } from './recognize.js';
-import { onOcrProgress, getWorker, readCard, readPhoto, toCanvas } from './ocr.js';
+import { esc, eur, usd, pct, fmtDate, today, debounce, normNum, daysSince, norm } from './util.js';
+import { parseOcr, loadNames, findCandidates, findNames, verdict, speciesById } from './recognize.js';
+import { onOcrProgress, getWorker, readCard, readPhoto, toCanvas, ocr, prepRegion } from './ocr.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -141,10 +141,12 @@ async function startCamera() {
   try {
     await video.play();
   } catch { /* iOS startet trotzdem */ }
+  sizeCam();
   $('#camOff').hidden = true;
   $('#btnShot').disabled = false;
   $('#btnCamStop').hidden = false;
-  setStatus($('#scanStatus'), 'Karte in den Rahmen halten und „Erkennen“ tippen.');
+  const landscape = video.videoWidth > video.videoHeight;
+  setStatus($('#scanStatus'), 'Karte in den Rahmen halten und „Erkennen“ tippen.' + (landscape && window.innerWidth > window.innerHeight ? ' Tipp: iPad hochkant halten – dann wird die Karte schärfer erfasst.' : ''));
   getWorker().catch(() => {}); // OCR im Hintergrund vorladen
   if ($('#autoScan').checked) scheduleAuto(800);
 }
@@ -154,25 +156,58 @@ function stopCamera() {
   if (stream) stream.getTracks().forEach((t) => t.stop());
   stream = null;
   video.srcObject = null;
+  sizeCam();
   $('#camOff').hidden = false;
   $('#btnShot').disabled = true;
   $('#btnCamStop').hidden = true;
 }
 
-// Rahmen-Ausschnitt aus dem Videobild (object-fit: cover beachten)
-function grabGuide() {
+// Vorschau im Seitenverhältnis des Kamerabilds; der Rahmen nutzt möglichst viel davon,
+// damit die Karte mit vielen Pixeln erfasst wird (Hochformat: Karte füllt ~70 % der Bildhöhe)
+function sizeCam() {
+  const cam = $('#cam');
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!stream || !vw || !vh) {
+    cam.style.width = cam.style.height = cam.style.aspectRatio = '';
+  } else {
+    const ar = vw / vh;
+    const maxW = cam.parentElement.clientWidth;
+    const maxH = Math.max(280, window.innerHeight * (ar < 1 ? 0.66 : 0.6));
+    let w = maxW, h = w / ar;
+    if (h > maxH) { h = maxH; w = h * ar; }
+    cam.style.aspectRatio = 'auto';
+    cam.style.width = Math.round(w) + 'px';
+    cam.style.height = Math.round(h) + 'px';
+  }
+  const W = cam.clientWidth, H = cam.clientHeight;
+  const gh = Math.min(H * 0.9, (W * 0.94 * 88) / 63);
+  const g = $('#camGuide');
+  g.style.height = Math.round(gh) + 'px';
+  g.style.width = Math.round((gh * 63) / 88) + 'px';
+}
+video.addEventListener('resize', sizeCam); // iOS: Drehen des iPads ändert das Videoformat
+window.addEventListener('resize', () => requestAnimationFrame(sizeCam));
+
+// Lage des Rahmens im Videobild (object-fit: cover beachten), in Videopixeln
+function guideInVideo() {
   const vw = video.videoWidth, vh = video.videoHeight;
   if (!vw || !vh) return null;
   const box = $('#cam').getBoundingClientRect();
   const g = $('#camGuide').getBoundingClientRect();
   const scale = Math.max(box.width / vw, box.height / vh);
   const offX = (box.width - vw * scale) / 2, offY = (box.height - vh * scale) / 2;
-  let sx = (g.left - box.left - offX) / scale, sy = (g.top - box.top - offY) / scale;
-  let sw = g.width / scale, sh = g.height / scale;
+  return { vw, vh, x: (g.left - box.left - offX) / scale, y: (g.top - box.top - offY) / scale, w: g.width / scale, h: g.height / scale };
+}
+
+// Rahmen-Ausschnitt aus dem Videobild
+function grabGuide() {
+  const r = guideInVideo();
+  if (!r) return null;
+  let { x: sx, y: sy, w: sw, h: sh } = r;
   // etwas Rand dazunehmen
   const mx = sw * 0.03, my = sh * 0.02;
   sx = Math.max(0, sx - mx); sy = Math.max(0, sy - my);
-  sw = Math.min(vw - sx, sw + 2 * mx); sh = Math.min(vh - sy, sh + 2 * my);
+  sw = Math.min(r.vw - sx, sw + 2 * mx); sh = Math.min(r.vh - sy, sh + 2 * my);
   const c = document.createElement('canvas');
   c.width = Math.round(sw);
   c.height = Math.round(sh);
@@ -187,21 +222,58 @@ onOcrProgress((m) => {
   }
 });
 
+// Prüffunktionen für die mehrstufige Texterkennung
+const ocrChecks = {
+  hasName: (t) => {
+    const i = parseOcr(t, t);
+    return i.names.length > 0 || i.nameWords.length > 0;
+  },
+  hasNumber: (t) => {
+    const i = parseOcr(t);
+    return i.numbers.length > 0 || i.promos.length > 0;
+  },
+};
+
 async function scanFrame({ auto = false } = {}) {
   if (busy) return;
   const canvas = grabGuide();
   if (!canvas) return;
-  await runRecognition(async (step) => {
-    const r = await readCard(canvas, { onStep: step });
-    let info = parseOcr(r.nameText + '\n' + r.bottomText, r.nameText);
-    let texts = { name: r.nameText, all: r.nameText + '\n' + r.bottomText };
-    if (!auto && !info.numbers.length && !info.names.length) {
-      const r2 = await readCard(canvas, { full: true, onStep: step });
-      texts.all += '\n' + r2.fullText;
-      info = parseOcr(texts.all, r.nameText);
-    }
-    return { info, texts };
-  }, { auto });
+  showCrop(canvas);
+  try {
+    await runRecognition(async (step) => {
+      const r = await readCard(canvas, { onStep: step, quick: auto, ...ocrChecks });
+      let info = parseOcr(r.nameText + '\n' + r.bottomText, r.nameText);
+      const texts = { name: r.nameText, all: r.nameText + '\n' + r.bottomText };
+      if (!auto && (!info.numbers.length || !info.names.length)) {
+        // ganze Karte lesen: findet Namen/Nummern, die außerhalb der erwarteten Bereiche liegen
+        step('Ganze Karte wird gelesen …');
+        texts.all += '\n' + (await readFull(canvas));
+        info = parseOcr(texts.all, r.nameText);
+      }
+      return { info, texts };
+    }, { auto });
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
+async function readFull(canvas) {
+  const c = prepRegion(canvas, 0, 0, canvas.width, canvas.height, { targetW: 1400 });
+  try {
+    return await ocr(c, '11');
+  } finally {
+    c.width = c.height = 0;
+  }
+}
+
+// Verkleinerte Vorschau des gelesenen Ausschnitts (zur Kontrolle: ist die Karte scharf und im Rahmen?)
+function showCrop(canvas) {
+  const el = $('#ocrCrop');
+  if (!el) return;
+  const s = Math.min(1, 160 / canvas.width);
+  el.width = Math.round(canvas.width * s);
+  el.height = Math.round(canvas.height * s);
+  el.getContext('2d').drawImage(canvas, 0, 0, el.width, el.height);
 }
 
 async function scanPhoto(file) {
@@ -218,7 +290,8 @@ async function scanPhoto(file) {
   const looksLikeCard = Math.abs(ratio - 63 / 88) < 0.08;
   await runRecognition(async (step) => {
     if (looksLikeCard) {
-      const r = await readCard(canvas, { full: true, onStep: step });
+      showCrop(canvas);
+      const r = await readCard(canvas, { full: true, onStep: step, ...ocrChecks });
       const all = [r.nameText, r.bottomText, r.fullText].join('\n');
       return { info: parseOcr(all, r.nameText), texts: { name: r.nameText, all } };
     }
@@ -245,7 +318,10 @@ async function runRecognition(read, { auto = false } = {}) {
   $('#btnShot').disabled = true;
   try {
     const { info, texts } = await read((msg) => setStatus(st, msg));
+    if (window.__kw) window.__kw.last = { info, texts };
     renderOcrInfo(info);
+    $('#ocrRaw').textContent = (texts.all || '').replace(/\n{2,}/g, '\n').trim().slice(0, 1500) || '(kein Text)';
+    $('#ocrDebug').hidden = false;
     if (!info.numbers.length && !info.names.length && !info.promos.length) {
       if (!auto) {
         setStatus(st, 'Kein Text erkannt. Näher ran, Spiegelungen vermeiden oder über „Suchen“ eingeben.', true);
@@ -358,27 +434,10 @@ async function doSearch(q) {
       results = await findCandidates(info, { name: namePart, all: namePart }, lang, api, { onStatus: (m) => setStatus(st, m) });
       if (namePart) results = results.filter((r) => r.nameSim > 0.5 || r.reasons.includes('Nummer'));
     } else {
-      // In Kartensprache und auf Englisch suchen (Sets, die es nicht auf Deutsch gibt; englische Namen)
-      const langs = lang !== 'en' ? [lang, 'en'] : ['en'];
-      const [lists, setLists] = await Promise.all([
-        Promise.all(langs.map((l) => api.tcgdexSearch(l, namePart).catch(() => []))),
-        Promise.all(langs.map((l) => api.tcgdexSets(l).catch(() => []))),
-      ]);
-      const setMap = new Map();
-      const order = new Map();
-      setLists.slice().reverse().forEach((sl) => sl.forEach((s, i) => { setMap.set(s.id, s); order.set(s.id, i); }));
-      const seen = new Map();
-      lists.forEach((list) => list.forEach((c) => { if (!seen.has(c.id)) seen.set(c.id, c); }));
-      results = [...seen.values()]
-        .map((c) => {
-          const set = setMap.get(api.setIdOf(c.id));
-          return { ...c, setId: api.setIdOf(c.id), setName: set?.name || '', setTotal: set?.official ?? null, _o: order.get(api.setIdOf(c.id)) ?? -1 };
-        })
-        .sort((a, b) => b._o - a._o);
+      results = await searchByName(namePart, lang, (m) => setStatus(st, m));
       if (!results.length) {
-        // letzte Rückfallebene: zweite Datenbank
-        const pc = await api.ptcgCandidates({ numbers: [], promos: [], names: [{ name: namePart }] }).catch(() => []);
-        results = pc;
+        // letzte Rückfallebene: zweite Datenbank (englisch)
+        results = await api.ptcgCandidates({ numbers: [], promos: [], names: [{ name: namePart }] }).catch(() => []);
       }
     }
     if (!results.length) {
@@ -390,6 +449,68 @@ async function doSearch(q) {
   } catch (e) {
     setStatus(st, e.message || 'Fehler bei der Suche', true);
   }
+}
+
+// Namenssuche: Zusätze (ex, EX, V, VMAX, GX …) unabhängig von Schreibweise ("Eisenblatt EX" → "Eisenblatt-ex"),
+// Tippfehler über die Pokémon-Namensliste, Karten in Kartensprache und auf Englisch
+const NAME_SUFFIX = /^(.*?)[\s\-]+(vmax|vstar|v-union|gx|ex|v|break|lv\.?\s?x|prime|legend|δ)$/i;
+const flat = (x) => norm(x).replace(/[^a-z0-9δ]/g, '');
+
+async function searchByName(q, lang, onStatus) {
+  q = q.replace(/\s+/g, ' ').trim();
+  const m = q.match(NAME_SUFFIX);
+  const base = m && m[1].trim().length >= 2 ? m[1].trim() : q;
+  const suffix = m && base !== q ? flat(m[2]) : '';
+  const langs = lang !== 'en' ? [lang, 'en'] : ['en'];
+  const setLists = await Promise.all(langs.map((l) => api.tcgdexSets(l).catch(() => [])));
+  const setMap = new Map();
+  const order = new Map();
+  setLists.slice().reverse().forEach((sl) => sl.forEach((s, i) => { setMap.set(s.id, s); order.set(s.id, i); }));
+  const seen = new Map();
+  const run = async (terms) => {
+    const lists = await Promise.all(terms.flatMap((t) => langs.map((l) => api.tcgdexSearch(l, t).then((r) => r.map((c) => ({ ...c, lang: c.lang || l }))).catch(() => []))));
+    lists.forEach((list) => list.forEach((c) => { if (!seen.has(c.id)) seen.set(c.id, c); }));
+  };
+  // 1) wie eingegeben und ohne Zusatz; "Mega Glurak" → auch "Glurak"
+  const terms = [...new Set([q, base, base.replace(/^(mega|m)[\s\-]+/i, '')])].filter((t) => t.length >= 2);
+  await run(terms);
+  let fuzzy = '';
+  // 2) Tippfehler: ähnlichster Pokémon-Name ("Glurack" → Glurak/Charizard)
+  if (!seen.size) {
+    const sp = findNames(base, 2).filter((n) => n.sim >= 0.72);
+    if (sp.length) {
+      onStatus?.(`Meintest du „${sp[0].name}“? Suche …`);
+      await run([...new Set(sp.flatMap((n) => [n.name, ...speciesNames(n.id, lang)]))]);
+      fuzzy = sp[0].name;
+    }
+  }
+  // 3) einzelne Wörter (Trainerkarten, z. B. "Professor Eich")
+  if (!seen.size && base.includes(' ')) await run(base.split(' ').filter((w) => w.length >= 4));
+  const mega = /^(mega|m)[\s\-]+/i.test(base);
+  const qn = flat(q), bn = flat(fuzzy || base.replace(/^(mega|m)[\s\-]+/i, ''));
+  const rank = (name) => {
+    const cn = flat(name);
+    if (mega && (cn.startsWith('mega' + bn) || cn.startsWith('m' + bn))) return suffix && !cn.endsWith(suffix) ? 80 : 98;
+    if (cn === qn || (suffix && cn === flat(base) + suffix)) return 100;
+    if (suffix && cn.includes(bn) && cn.endsWith(suffix)) return cn.startsWith(bn) ? 85 : 70;
+    if (cn === bn) return suffix ? 55 : 95;
+    if (cn.startsWith(bn)) return 45;
+    if (cn.includes(bn)) return 35;
+    return 10;
+  };
+  return [...seen.values()]
+    .map((c) => {
+      const set = setMap.get(api.setIdOf(c.id));
+      return { ...c, setId: api.setIdOf(c.id), setName: set?.name || '', setTotal: set?.official ?? null, _o: order.get(api.setIdOf(c.id)) ?? -1, _r: rank(c.name) };
+    })
+    .sort((a, b) => b._r - a._r || b._o - a._o);
+}
+
+// Name einer Art in Kartensprache und Englisch (aus der Namensliste)
+function speciesNames(id, lang) {
+  const sp = speciesById(id);
+  if (!sp) return [];
+  return [lang === 'fr' ? sp[3] : sp[1], sp[2]].filter(Boolean);
 }
 
 function tileHtml(c, lang) {
@@ -1116,4 +1237,4 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 }
 
 // für Tests
-window.__kw = { store, api, parseOcr };
+window.__kw = { store, api, parseOcr, guideInVideo };

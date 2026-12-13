@@ -47,6 +47,8 @@ Die Texterkennung lädt beim ersten Mal ca. 8 MB und ist danach offline verfügb
 ## Tipps für gute Erkennung
 
 - Karte flach auf einen ruhigen Untergrund legen, das iPad parallel halten und die Karte den Rahmen ausfüllen lassen.
+- **iPad hochkant halten**: Dann wird die Karte mit deutlich mehr Pixeln erfasst und die kleine Kartennummer ist besser lesbar.
+- Unter „Was hat die Kamera gelesen?“ siehst du den Ausschnitt und den erkannten Text – ist die Karte darauf unscharf oder abgeschnitten, näher ran bzw. besser ausrichten.
 - Spiegelungen vermeiden (Holo-Karten leicht kippen). Wichtig sind der **Name oben** und die **Nummer unten**.
 - Bei „unsicher“ werden mehrere Treffer gezeigt. Einfach die richtige Karte antippen.
 - Für beste Qualität „Foto wählen → Foto aufnehmen“ nutzen (volle Kameraauflösung).
@@ -75,6 +77,7 @@ Die Texterkennung lädt beim ersten Mal ca. 8 MB und ist danach offline verfügb
 npm test                                   # Unit-Tests (Parser, Preislogik, Kandidatensuche)
 node tests/e2e.mjs                         # Browser-Test aller Ansichten inkl. echter Texterkennung (Playwright, Attrappen-APIs)
 node tests/camera.mjs                      # Live-Kamera-Scan mit simulierter Kamera
+NODE_USE_ENV_PROXY=1 node tests/realcam.mjs portrait 1080  # echte Kartenbilder wie von der iPad-Kamera gesehen
 NODE_USE_ENV_PROXY=1 node tests/live.mjs 5 # Erkennungsquote gegen die echten Datenbanken (Internet nötig)
 ```
 

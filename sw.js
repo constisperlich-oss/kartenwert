@@ -1,5 +1,5 @@
 // Service Worker: App-Dateien offline verfügbar machen. Preise/Kartendaten kommen immer frisch aus dem Netz.
-const VERSION = 'kw-v1';
+const VERSION = 'kw-v2';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/api.js', 'js/pricing.js', 'js/store.js', 'js/util.js', 'js/ocr.js', 'js/recognize.js',
